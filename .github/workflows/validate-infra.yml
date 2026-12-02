@@ -42,7 +42,7 @@ jobs:
       - name: Install kubectl
         uses: azure/setup-kubectl@v4
         with:
-          version: ${{ vars.KUBECTL_VERSION }}
+          version: ${{ vars.KUBECTL_VERSION || 'latest' }}
 
       - name: Setup Python
         uses: actions/setup-python@v5
