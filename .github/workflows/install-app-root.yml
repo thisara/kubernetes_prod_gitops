@@ -6,9 +6,9 @@ on:
   push:
     branches:
       - master
- #   paths:
- #     - "application-root/app-root.yaml"
- #     - ".github/workflows/install-app-root.yml"
+    paths:
+      - "application-root/**"
+      - ".github/workflows/install-app-root.yml"
 
 permissions:
   id-token: write
@@ -26,23 +26,32 @@ jobs:
   bootstrap:
     name: Install App Root Application
 
-    runs-on: [self-hosted, linux, eks-platform]
+    runs-on: codebuild-eks-gitops-runner-${{ github.run_id }}-${{ github.run_attempt }}
 
     timeout-minutes: 15
 
     steps:
-      # Step 1: Checkout repository
+
       - name: Checkout GitOps repository
         uses: actions/checkout@v4
 
-      # Step 2: Authenticate with AWS using OIDC
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6.3.0
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
+          role-session-name: gitops-app-${{ github.run_id }}
+          retry-max-attempts: 2
 
-      # Step 3: Configure Kubernetes access
+      - name: Verify AWS identity
+        run: |
+          aws sts get-caller-identity
+
+      - name: Install kubectl
+        uses: azure/setup-kubectl@v4
+        with:
+          version: ${{ vars.KUBECTL_VERSION }}
+
       - name: Configure EKS kubeconfig
         run: |
           set -euo pipefail
@@ -54,14 +63,26 @@ jobs:
             --region "$AWS_REGION" \
             --kubeconfig "$RUNNER_TEMP/eks-kubeconfig"
 
-      # Step 4: Verify cluster access
       - name: Verify EKS access
         run: |
+          kubectl get nodes
           kubectl get namespace argocd
+
           kubectl auth can-i create applications.argoproj.io \
             --namespace argocd
 
-      # Step 5: Bootstrap root Application
+      - name: Verify Argo CD readiness
+        run: |
+          kubectl wait \
+            --for=condition=Established \
+            crd/applications.argoproj.io \
+            --timeout=120s
+
+          kubectl rollout status \
+            deployment/argocd-server \
+            -n argocd \
+            --timeout=120s
+
       - name: Apply Argo CD root Application
         run: |
           set -euo pipefail
@@ -69,7 +90,6 @@ jobs:
           kubectl apply \
             -f application-root/app-root.yaml
 
-      # Step 6: Verify root Application
       - name: Verify app root
         run: |
           set -euo pipefail
