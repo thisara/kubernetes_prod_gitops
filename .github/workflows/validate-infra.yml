@@ -22,23 +22,37 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: validate-infra-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   validate:
     name: Validate Kubernetes Manifests
+
     runs-on: ubuntu-latest
 
+    timeout-minutes: 10
+
     steps:
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Install kubectl
         uses: azure/setup-kubectl@v4
+        with:
+          version: ${{ vars.KUBECTL_VERSION }}
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
 
       - name: Install YAML dependencies
         run: |
           python3 -m pip install "PyYAML==6.0.2"
 
-      # Validate Kustomize
       - name: Validate infrastructure applications
         run: |
           kubectl kustomize infra-tools/apps \
@@ -46,7 +60,6 @@ jobs:
 
           test -s /tmp/infra-applications.yaml
 
-      # Validate Istio Telemetry YAML offline
       - name: Validate telemetry manifest
         run: |
           python3 - <<'PY'
@@ -55,52 +68,87 @@ jobs:
           path = "infra-tools/istio/telemetry/telemetry.yaml"
 
           with open(path) as f:
-              documents = list(yaml.safe_load_all(f))
+              documents = [
+                  doc for doc in yaml.safe_load_all(f)
+                  if doc is not None
+              ]
+
+          assert documents, f"{path}: Empty manifest"
 
           for document in documents:
-              if not document:
-                  continue
-
+              assert isinstance(document, dict)
               assert document.get("apiVersion"), "Missing apiVersion"
               assert document.get("kind"), "Missing kind"
-              assert document.get("metadata", {}).get("name"), "Missing metadata.name"
+              assert document.get("metadata", {}).get("name"), \
+                  "Missing metadata.name"
 
           print("Telemetry YAML validation successful")
           PY
 
-      # Validate Argo CD Application configurations
       - name: Validate Argo CD Applications
         run: |
           python3 - <<'PY'
-          import glob
           import yaml
 
-          files = glob.glob("infra-tools/apps/*.yaml")
+          files = [
+              "infra-root/infra-root.yaml",
+              "/tmp/infra-applications.yaml"
+          ]
 
           for file in files:
+              count = 0
+
               with open(file) as f:
                   for doc in yaml.safe_load_all(f):
+
                       if not isinstance(doc, dict):
                           continue
 
                       if doc.get("kind") != "Application":
                           continue
 
+                      count += 1
+
+                      name = doc.get("metadata", {}).get("name")
+
+                      assert name, f"{file}: Missing metadata.name"
+
                       spec = doc.get("spec", {})
 
+                      assert spec.get("project"), \
+                          f"{name}: Missing project"
+
+                      assert spec.get("destination"), \
+                          f"{name}: Missing destination"
+
                       assert not ("source" in spec and "sources" in spec), \
-                          f"{file}: Cannot use both source and sources"
+                          f"{name}: Cannot use both source and sources"
+
+                      assert "source" in spec or "sources" in spec, \
+                          f"{name}: Missing source or sources"
 
                       if "source" in spec:
                           assert isinstance(spec["source"], dict), \
-                              f"{file}: spec.source must be an object"
+                              f"{name}: source must be an object"
+
+                          assert spec["source"].get("repoURL"), \
+                              f"{name}: Missing repoURL"
 
                       if "sources" in spec:
                           assert isinstance(spec["sources"], list), \
-                              f"{file}: spec.sources must be an array"
+                              f"{name}: sources must be an array"
 
-                      assert "source" in spec or "sources" in spec, \
-                          f"{file}: Missing source or sources"
+                          assert spec["sources"], \
+                              f"{name}: sources cannot be empty"
 
-                      print(f"Validated: {file}")
+                          for source in spec["sources"]:
+                              assert isinstance(source, dict)
+                              assert source.get("repoURL"), \
+                                  f"{name}: Missing repoURL"
+
+                      print(f"Validated Application: {name}")
+
+              assert count > 0, f"{file}: No Applications found"
+
+          print("Argo CD Application validation successful")
           PY

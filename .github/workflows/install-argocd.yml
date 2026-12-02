@@ -29,66 +29,42 @@ jobs:
 
     name: Install Argo CD
 
-    runs-on:
-      - self-hosted
-      - eks-platform
+    runs-on: codebuild-eks-gitops-runner-${{ github.run_id }}-${{ github.run_attempt }}
 
     timeout-minutes: 30
 
     steps:
 
-      - name: Configure runner PATH
-        run: |
-          echo "/usr/local/bin" >> "$GITHUB_PATH"
-
-      - name: Verify installed tools
-        run: |
-          echo "$PATH"
-          aws --version
-          kubectl version --client
-          helm version
-          terraform version
-
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Debug OIDC Claims
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          import os
-          import json
-          import urllib.request
-          import base64
-
-          request = urllib.request.Request(
-              os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
-              + "&audience=sts.amazonaws.com",
-              headers={
-                  "Authorization": "Bearer "
-                  + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
-              }
-          )
-
-          token = json.load(urllib.request.urlopen(request))["value"]
-          payload = token.split(".")[1]
-          payload += "=" * (-len(payload) % 4)
-          claims = json.loads(base64.urlsafe_b64decode(payload))
-
-          for key in ["iss", "aud", "sub", "repository", "ref"]:
-              print(f"{key}: {claims.get(key)}")
-          PY
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v6.3.0
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
+          role-session-name: gitops-${{ github.run_id }}
           retry-max-attempts: 2
 
       - name: Verify AWS identity
         run: |
           aws sts get-caller-identity
+
+      - name: Install kubectl
+        uses: azure/setup-kubectl@v4
+        with:
+          version: ${{ vars.KUBECTL_VERSION }}
+
+      - name: Install Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: ${{ vars.HELM_VERSION }}
+
+      - name: Verify installed tools
+        run: |
+          aws --version
+          kubectl version --client
+          helm version
 
       - name: Configure Kubernetes access
         run: |
@@ -99,6 +75,7 @@ jobs:
       - name: Verify EKS connectivity
         run: |
           kubectl get nodes
+          kubectl get namespaces
 
       - name: Add Argo Helm repository
         run: |
@@ -108,6 +85,8 @@ jobs:
           helm repo update
 
       - name: Install or upgrade Argo CD
+        env:
+          ARGOCD_CHART_VERSION: ${{ vars.ARGOCD_CHART_VERSION }}
         run: |
           helm upgrade --install "$ARGOCD_RELEASE" \
             argo/argo-cd \
@@ -117,8 +96,6 @@ jobs:
             --values argocd/values.yaml \
             --wait \
             --timeout 10m
-        env:
-          ARGOCD_CHART_VERSION: ${{ vars.ARGOCD_CHART_VERSION }}
 
       - name: Verify Argo CD deployment
         run: |
