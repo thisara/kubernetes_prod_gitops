@@ -1,0 +1,51 @@
+name: Uninstall Argo CD
+
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: ap-southeast-2
+  EKS_CLUSTER_NAME: file-api-eks
+
+jobs:
+  uninstall-argocd:
+    runs-on: codebuild-eks-gitops-runner-${{ github.run_id }}-${{ github.run_attempt }}
+
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6.3.0
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Install kubectl
+        uses: azure/setup-kubectl@v4
+        with:
+          version: ${{ vars.KUBECTL_VERSION }}
+
+      - name: Install Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: ${{ vars.HELM_VERSION }}
+
+      - name: Configure kubeconfig
+        run: |
+          aws eks update-kubeconfig \
+            --region "$AWS_REGION" \
+            --name "$EKS_CLUSTER_NAME"
+
+      - name: Uninstall Argo CD
+        run: |
+          helm uninstall argocd \
+            --namespace argocd \
+            --wait \
+            --timeout 10m
+
+      - name: Verify removal
+        run: |
+          helm list -n argocd
+          kubectl get pods -n argocd
